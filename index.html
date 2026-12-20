@@ -2811,4 +2811,518 @@ setTimeout(function(){hud();fit()},600);
 setTimeout(function(){toast(BIND?'📺 Реклама площадки подключена':'📺 F9 — настройка рекламы Пикабу')},2200);
 })();
 </script>
+  <script>
+/* ===== PIKABU ADS · FINAL · единый рекламный слой ===== */
+(function(){
+'use strict';
+if(window.__PKB_FINAL)return; window.__PKB_FINAL=1;
+var W=window,D=document;
+function el(id){return D.getElementById(id)}
+function fn(n){return typeof W[n]==='function'?W[n]:null}
+function toast(s){var f=fn('toast');if(f)f(s)}
+function hud(){var f=fn('updateHUD');if(f)f()}
+function save(){var f=fn('save');if(f)f()}
+function fit(){var f=fn('fitCards');if(f)f()}
+function beep(f,d,t,v,dl){try{if(W.snd===false)return;var S=W.SND;if(S&&S.tone)S.tone(f,d||.12,t||'triangle',v||.12,dl||0)}catch(e){}}
+function chime(){beep(880,.09,'sine',.14,0);beep(1320,.13,'sine',.12,.07)}
+
+/* ---------- снимаем прежние слои ---------- */
+['pkbAd','pkbPick','pkb4Panel','pkb4Pick','pkb4PromoBox'].forEach(function(id){var n=el(id);if(n&&n.parentNode)n.parentNode.removeChild(n)});
+try{Array.prototype.forEach.call(D.querySelectorAll('.pkb-ads,#pkb-ads-css,#pkb4-css'),function(n){if(n.parentNode)n.parentNode.removeChild(n)})}catch(e){}
+
+/* ---------- журнал ---------- */
+var LOG=[],MSGS=[],CANDS=[],SCRIPTS=[],ENV={};
+function log(s,ok){LOG.push({t:new Date().toLocaleTimeString('ru-RU'),s:s,ok:ok!==false});if(LOG.length>90)LOG.shift();paintLog()}
+
+/* ---------- звук ---------- */
+var ducked=false,prevSnd=null;
+function duck(on){try{var S=W.SND;
+ if(on){if(ducked)return;ducked=true;prevSnd=(typeof W.snd==='boolean')?W.snd:true;
+  if(S&&S.setOn)S.setOn(false);else W.snd=false;
+  if(S&&S.ctx&&S.ctx.suspend)S.ctx.suspend().catch(function(){});}
+ else{if(!ducked)return;ducked=false;var v=(prevSnd===null?true:prevSnd);
+  if(S&&S.setOn)S.setOn(v);else W.snd=v;
+  if(S&&S.ctx&&v&&S.ctx.resume&&!D.hidden)S.ctx.resume().catch(function(){});}
+}catch(e){}}
+
+/* ---------- окружение ---------- */
+function probeEnv(){
+ var href=location.href;
+ ENV.href=href.slice(0,150);
+ ENV.host=location.hostname||'локальный файл';
+ ENV.sandbox=/\/sandbox\//i.test(href);
+ ENV.preview=ENV.sandbox||/draft|preview|test/i.test(href);
+ ENV.inFrame=(W.parent!==W);
+ ENV.parent='нет';ENV.parentHost='';
+ try{if(W.parent&&W.parent.document){ENV.parent='да';ENV.parentHost=W.parent.location.hostname;
+  if(/\/sandbox\//i.test(W.parent.location.href))ENV.preview=true}}catch(e){ENV.parent='cross-origin'}
+ ENV.top='нет';try{if(W.top&&W.top.document)ENV.top='да'}catch(e){ENV.top='cross-origin'}
+ ENV.ref=(D.referrer||'').slice(0,120);
+ SCRIPTS=[];
+ try{Array.prototype.forEach.call(D.querySelectorAll('script[src]'),function(s){SCRIPTS.push(s.src)})}catch(e){}
+ try{if(W.parent&&W.parent.document)Array.prototype.forEach.call(W.parent.document.querySelectorAll('script[src]'),function(s){SCRIPTS.push('parent: '+s.src)})}catch(e){}
+}
+
+/* ---------- поиск SDK ---------- */
+var NAME_RX=/sdk|adv|ads|game|pikabu|pg|bridge|platform|api|yandex|monetiz|reward|playgama|gamepix|vk/i;
+var AD_RX=/reward|showad|show_ad|requestad|fullscreen|interstitial|banner|preroll|midroll|commercial/i;
+function keysOf(o){var a=[];try{a=Object.keys(o)}catch(e){}
+ try{var p=Object.getPrototypeOf(o);if(p&&p!==Object.prototype)a=a.concat(Object.keys(p))}catch(e){}return a}
+function fnsOf(o){var out=[],k=keysOf(o);for(var i=0;i<k.length&&i<300;i++){try{if(typeof o[k[i]]==='function')out.push(k[i])}catch(e){}}return out}
+function scan(w,label){
+ var res=[];try{if(!w||!w.document)return res}catch(e){return res}
+ var names=[];try{names=Object.getOwnPropertyNames(w)}catch(e){try{names=Object.keys(w)}catch(e2){}}
+ for(var i=0;i<names.length;i++){
+  var n=names[i];if(!NAME_RX.test(n))continue;
+  var v;try{v=w[n]}catch(e){continue}
+  if(!v||(typeof v!=='object'&&typeof v!=='function'))continue;
+  var f;try{f=fnsOf(v)}catch(e){continue}
+  var hits=f.filter(function(x){return AD_RX.test(x)}),deep=[];
+  try{['adv','ad','advertisement','ads','features','api'].forEach(function(s){
+   if(v[s]&&typeof v[s]==='object'){var sf=fnsOf(v[s]).filter(function(x){return AD_RX.test(x)});if(sf.length)deep.push(s+'.'+sf.join('/'))}})}catch(e){}
+  if(hits.length||deep.length||/^(YaGames|ysdk|bridge|gdsdk|PokiSDK|GamePix|PikabuGames|PikabuSDK|pgSDK)$/i.test(n))
+   res.push({where:label,name:n,fns:hits.slice(0,8),deep:deep,all:f.slice(0,12),ref:v});
+ }
+ return res;
+}
+var BIND=null,adBusy=false,lastFull=0;
+function mkYa(sd,name){return{name:name,
+ rewarded:function(win,fail){var got=false,done=false,g=null;
+  function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;got?win():fail()}
+  adBusy=true;duck(true);g=setTimeout(function(){if(!got)fin()},45000);
+  try{sd.adv.showRewardedVideo({callbacks:{onRewarded:function(){got=true;log('Награда подтверждена SDK',true)},onClose:fin,onError:function(){log('SDK: ошибка rewarded',false);fin()}}})}
+  catch(e){log('ysdk вызов упал: '+(e.message||e),false);fin()}},
+ full:function(cb){var done=false,g=null;
+  function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;lastFull=Date.now();cb()}
+  adBusy=true;duck(true);g=setTimeout(fin,25000);
+  try{sd.adv.showFullscreenAdv({callbacks:{onClose:fin,onError:fin}})}catch(e){fin()}}}}
+function mkCall(obj,fname,name){return{name:name+'.'+fname,
+ rewarded:function(win,fail){var done=false,got=false,g=null;
+  function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;got?win():fail()}
+  adBusy=true;duck(true);g=setTimeout(fin,45000);
+  try{var p=obj[fname]('rewarded',{onRewarded:function(){got=true},onReward:function(){got=true;fin()},
+   adFinished:function(){got=true;fin()},onClose:fin,onError:fin,adError:fin});
+   if(p&&p.then)p.then(function(ok){got=ok!==false;fin()}).catch(function(){fin()})}
+  catch(e){try{var p2=obj[fname](function(){got=true;fin()});if(p2&&p2.then)p2.then(function(ok){got=ok!==false;fin()}).catch(function(){fin()})}
+   catch(e2){log(name+': '+(e2.message||e2),false);fin()}}},
+ full:function(cb){var done=false,g=null;
+  function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;lastFull=Date.now();cb()}
+  adBusy=true;duck(true);g=setTimeout(fin,25000);
+  try{var p=obj[fname]('midroll',{onClose:fin,onError:fin,adFinished:fin,adError:fin});if(p&&p.then)p.then(fin).catch(fin)}catch(e){fin()}}}}
+function mkPromise(obj,fname,name){return{name:name+'.'+fname,
+ rewarded:function(win,fail){var done=false,got=false,g=null;
+  function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;got?win():fail()}
+  adBusy=true;duck(true);g=setTimeout(fin,45000);
+  try{var p=obj[fname]();if(p&&p.then)p.then(function(ok){got=ok!==false;fin()}).catch(function(){fin()});else{got=true;setTimeout(fin,2500)}}catch(e){fin()}},
+ full:function(cb){var done=false,g=null;
+  function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;lastFull=Date.now();cb()}
+  adBusy=true;duck(true);g=setTimeout(fin,25000);
+  try{var p=obj[fname]();if(p&&p.then)p.then(fin).catch(fin);else setTimeout(fin,2500)}catch(e){fin()}}}}
+function adopt(b){BIND=b;log('Реклама площадки подключена: '+b.name,true);verdict();return true}
+function detect(){
+ CANDS=[];var wins=[[W,'window']];
+ try{if(W.parent&&W.parent!==W&&W.parent.document)wins.push([W.parent,'parent'])}catch(e){}
+ try{if(W.top&&W.top!==W&&W.top.document)wins.push([W.top,'top'])}catch(e){}
+ for(var i=0;i<wins.length;i++){try{CANDS=CANDS.concat(scan(wins[i][0],wins[i][1]))}catch(e){}}
+ try{if(W.ysdk&&W.ysdk.adv)return adopt(mkYa(W.ysdk,'ysdk'))}catch(e){}
+ try{if(W.ADS&&W.ADS.__real&&W.ADS.__real.adv)return adopt(mkYa(W.ADS.__real,'SDK площадки'))}catch(e){}
+ try{if(W.YaGames&&W.YaGames.init){log('YaGames найден — инициализация…',true);
+  W.YaGames.init().then(function(sd){try{W.ADS.__real=sd}catch(e){}adopt(mkYa(sd,'YaGames'));
+   try{sd.features&&sd.features.LoadingAPI&&sd.features.LoadingAPI.ready()}catch(e){}})
+  .catch(function(){log('YaGames.init отклонён на домене Пикабу',false);verdict()});return false}}catch(e){}
+ try{if(W.bridge&&W.bridge.advertisement){var b=W.bridge;
+  return adopt({name:'Playgama Bridge',
+   rewarded:function(win,fail){var done=false,got=false,g=null;
+    function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;got?win():fail()}
+    adBusy=true;duck(true);g=setTimeout(fin,45000);
+    try{var a=b.advertisement;if(a.on)a.on('REWARDED_STATE_CHANGED',function(s){if(s==='rewarded')got=true;if(s==='closed')fin()});
+     var p=a.showRewarded();if(p&&p.then)p.then(function(ok){got=ok!==false;fin()}).catch(function(){fin()})}catch(e){fin()}},
+   full:function(cb){var done=false,g=null;
+    function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;lastFull=Date.now();cb()}
+    adBusy=true;duck(true);g=setTimeout(fin,25000);
+    try{var p=b.advertisement.showInterstitial();if(p&&p.then)p.then(fin).catch(fin);else setTimeout(fin,6000)}catch(e){fin()}}})}}catch(e){}
+ try{if(W.gdsdk&&W.gdsdk.showAd){var gd=W.gdsdk;
+  return adopt({name:'GameDistribution',
+   rewarded:function(win,fail){var done=false,got=false,g=null;
+    function onC(){got=true}function onS(){fin()}
+    function fin(){if(done)return;done=true;if(g)clearTimeout(g);
+     try{gd.removeEventListener(gd.SDK_REWARDED_WATCH_COMPLETE,onC);gd.removeEventListener(gd.SDK_GAME_START,onS)}catch(e){}
+     duck(false);adBusy=false;got?win():fail()}
+    adBusy=true;duck(true);g=setTimeout(fin,45000);
+    try{gd.addEventListener(gd.SDK_REWARDED_WATCH_COMPLETE,onC);gd.addEventListener(gd.SDK_GAME_START,onS);
+     gd.showAd(gd.AdType?gd.AdType.Rewarded:'rewarded')}catch(e){fin()}},
+   full:function(cb){var done=false,g=null;function onS(){fin()}
+    function fin(){if(done)return;done=true;if(g)clearTimeout(g);try{gd.removeEventListener(gd.SDK_GAME_START,onS)}catch(e){}
+     duck(false);adBusy=false;lastFull=Date.now();cb()}
+    adBusy=true;duck(true);g=setTimeout(fin,25000);
+    try{gd.addEventListener(gd.SDK_GAME_START,onS);gd.showAd()}catch(e){fin()}}})}}catch(e){}
+ try{if(W.CrazyGames&&W.CrazyGames.SDK&&W.CrazyGames.SDK.ad){var cg=W.CrazyGames.SDK;
+  return adopt({name:'CrazyGames',
+   rewarded:function(win,fail){var done=false,g=null;
+    function fin(ok){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;ok?win():fail()}
+    adBusy=true;duck(true);g=setTimeout(function(){fin(false)},45000);
+    try{cg.ad.requestAd('rewarded',{adFinished:function(){fin(true)},adError:function(){fin(false)}})}catch(e){fin(false)}},
+   full:function(cb){var done=false,g=null;
+    function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;lastFull=Date.now();cb()}
+    adBusy=true;duck(true);g=setTimeout(fin,25000);
+    try{cg.ad.requestAd('midroll',{adFinished:fin,adError:fin})}catch(e){fin()}}})}}catch(e){}
+ try{if(W.PokiSDK&&W.PokiSDK.rewardedBreak)return adopt(mkPromise(W.PokiSDK,'rewardedBreak','Poki'))}catch(e){}
+ try{if(W.GamePix&&W.GamePix.rewardedAd)return adopt(mkPromise(W.GamePix,'rewardedAd','GamePix'))}catch(e){}
+ for(var c=0;c<CANDS.length;c++){var it=CANDS[c];
+  for(var f=0;f<it.fns.length;f++){var nm=it.fns[f];
+   if(/reward/i.test(nm))return adopt(/^show|^request/i.test(nm)?mkCall(it.ref,nm,it.where+'.'+it.name):mkPromise(it.ref,nm,it.where+'.'+it.name))}}
+ return false;
+}
+function rescan(){probeEnv();var ok=detect();verdict();paintAll();
+ if(!ok&&!BIND)log('SDK не найден. Скопируй отчёт и отправь в поддержку Пикабу.',false);return ok}
+
+/* ---------- postMessage ---------- */
+var pendingPM=null;
+W.addEventListener('message',function(e){try{
+ var d=e.data,s=typeof d==='string'?d:JSON.stringify(d);
+ if(!s||s.length>500)return;
+ if(/reward|advert|\bads?\b|sdk|pikabu|showad/i.test(s)){
+  MSGS.push({t:new Date().toLocaleTimeString('ru-RU'),o:(e.origin||'').slice(0,50),s:s.slice(0,200)});
+  if(MSGS.length>30)MSGS.shift();paintMsgs();
+  if(/reward.*(complete|finish|success|granted)|"rewarded"\s*:\s*true/i.test(s)&&pendingPM){var p=pendingPM;pendingPM=null;p(true)}
+ }}catch(err){}},false);
+function ping(){try{if(W.parent===W){log('Игра не в iframe — мост не нужен',true);return}}catch(e){return}
+ [{type:'pikabu:ads:request',adType:'rewarded'},{type:'pkb-ad-request',format:'rewarded'},
+  {action:'showRewardedAd'},{type:'showRewarded'},{type:'ad',action:'rewarded'}]
+ .forEach(function(m){try{W.parent.postMessage(m,'*')}catch(e){}});
+ log('Запрос рекламному мосту отправлен',true)}
+
+/* ---------- публичный слой ---------- */
+var Ads={
+ mode:function(){return BIND?'platform':(ENV.preview?'preview':'nosdk')},
+ bind:function(o){if(o&&typeof o.rewarded==='function'){BIND={name:'ручная привязка',rewarded:o.rewarded,full:o.full||function(cb){cb()}};verdict();return true}return false},
+ rewarded:function(win,fail,label){
+  win=win||function(){};fail=fail||function(){};
+  if(adBusy){fail();return}
+  if(BIND){log('Реальная реклама → '+BIND.name,true);try{BIND.rewarded(win,fail)}catch(e){log('Адаптер упал: '+(e.message||e),false);fail()}return}
+  var why=ENV.preview?'Предпросмотр: награда без рекламы':'SDK нет: награда без рекламы';
+  log(why+' · '+(label||''),true);toast('🎁 '+(label||'Награда')+' — '+why);chime();win();
+ },
+ full:function(cb){cb=cb||function(){};
+  if(adBusy||D.hidden||Date.now()-lastFull<60000){cb();return}
+  if(BIND&&BIND.full){try{BIND.full(cb)}catch(e){cb()}return}
+  lastFull=Date.now();cb();
+ }
+};
+W.PkbAds=Ads;
+
+/* ================= СТИЛИ ================= */
+var CSS=''
++'.pf{position:fixed;inset:0;z-index:200;display:none;align-items:center;justify-content:center;padding:12px;font-family:"Segoe UI",system-ui,-apple-system,sans-serif}'
++'.pf.on{display:flex}'
++'.pf-sc{position:absolute;inset:0;background:rgba(6,14,28,.84);backdrop-filter:blur(4px)}'
++'.pf-c{position:relative;width:min(96vw,540px);max-height:calc(100vh - 24px);overflow:auto;border-radius:26px;padding:34px 18px 18px;'
++'background:linear-gradient(180deg,#3f8fd6,#2a6ab2 55%,#1a4a82);border:6px solid #f4c430;'
++'box-shadow:0 0 0 6px #235da0,0 26px 64px rgba(0,0,0,.6),inset 0 3px 0 rgba(255,255,255,.35);'
++'color:#fdf6e3;font-weight:800;display:flex;flex-direction:column;gap:11px;text-align:center;'
++'scrollbar-width:thin;scrollbar-color:#f4c430 #16385f;animation:pfin .34s cubic-bezier(.3,1.4,.5,1)}'
++'@keyframes pfin{from{transform:scale(.8);opacity:0}to{transform:scale(1);opacity:1}}'
++'.pf-c::-webkit-scrollbar{width:11px}'
++'.pf-c::-webkit-scrollbar-track{background:#16385f;border-radius:8px}'
++'.pf-c::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#ffe98a,#f4a430);border-radius:8px;border:2px solid #16385f}'
++'.pf-c::-webkit-scrollbar-thumb:hover{background:#ffe98a}'
++'.pf-lvl{position:absolute;top:-15px;left:50%;transform:translateX(-50%);background:linear-gradient(180deg,#ffe98a,#f4a430);'
++'color:#5a3a06;font-size:12px;font-weight:900;letter-spacing:.14em;padding:5px 18px;border-radius:999px;border:3px solid #fff;white-space:nowrap;box-shadow:0 4px 0 #8a5c08}'
++'.pf-x{position:absolute;top:-12px;right:-12px;width:38px;height:38px;border-radius:50%;border:3px solid #fff;'
++'background:linear-gradient(180deg,#ff8a80,#d32f2f);color:#fff;font-size:15px;font-weight:900;cursor:pointer;font-family:inherit;box-shadow:0 4px 0 #8a1f1f}'
++'.pf-x:active{transform:translateY(3px);box-shadow:0 1px 0 #8a1f1f}'
++'.pf h3{font-size:21px;color:#ffe98a;text-shadow:0 3px 0 rgba(0,0,0,.35);margin:2px 0 0}'
++'.pf p{font-size:13px;line-height:1.5;color:#eaf4ff;font-weight:700;margin:0}'
++'.pf-b{width:100%;padding:13px;border:none;border-radius:16px;cursor:pointer;font-family:inherit;font-size:15px;font-weight:900;color:#fff;'
++'background:linear-gradient(180deg,#8ee86e,#4aa832 60%,#2a7a1a);text-shadow:0 2px 0 rgba(0,0,0,.3);box-shadow:0 6px 0 #1a5a10,inset 0 3px 0 rgba(255,255,255,.45)}'
++'.pf-b:active{transform:translateY(4px);box-shadow:0 2px 0 #1a5a10}'
++'.pf-b:disabled{filter:grayscale(.7) brightness(.7);cursor:not-allowed;transform:none}'
++'.pf-b.gold{background:linear-gradient(180deg,#ffe98a,#f4c430 55%,#e0a020);color:#5a3a06;text-shadow:0 1px 0 rgba(255,255,255,.5);box-shadow:0 6px 0 #b8860b,inset 0 3px 0 rgba(255,255,255,.6)}'
++'.pf-b.gold:active{box-shadow:0 2px 0 #b8860b}'
++'.pf-b.blue{background:linear-gradient(180deg,#7cbcf7,#3f8fd6 55%,#235da0);box-shadow:0 6px 0 #16406f,inset 0 3px 0 rgba(255,255,255,.4)}'
++'.pf-b.blue:active{box-shadow:0 2px 0 #16406f}'
++'.pf-b.ghost{background:rgba(255,255,255,.1);border:2px solid rgba(255,255,255,.35);box-shadow:none;font-size:12.5px;padding:9px}'
++'.pf-sec{background:rgba(10,25,48,.42);border:2px solid rgba(255,255,255,.14);border-radius:14px;padding:10px 12px;text-align:left}'
++'.pf-sec>b{display:block;font-size:10.5px;letter-spacing:.15em;color:#ffe98a;margin-bottom:7px}'
++'.pf-v{display:flex;gap:9px;align-items:flex-start;font-size:13px;line-height:1.45}'
++'.pf-led{width:11px;height:11px;border-radius:50%;flex:0 0 auto;margin-top:4px;background:#f4a430;box-shadow:0 0 10px rgba(244,164,48,.85);animation:pfp 1.6s infinite}'
++'.pf-led.ok{background:#8ee86e;box-shadow:0 0 10px rgba(142,232,110,.85);animation:none}'
++'.pf-led.warn{background:#5aa8f0;box-shadow:0 0 10px rgba(90,168,240,.85);animation:none}'
++'@keyframes pfp{50%{opacity:.35}}'
++'.pf-kv{font-size:11.5px;line-height:1.75;color:#dceaff;word-break:break-all}'
++'.pf-kv u{text-decoration:none;color:#ffe98a}'
++'.pf-l{max-height:132px;overflow:auto;font-size:11px;line-height:1.6;scrollbar-width:thin;scrollbar-color:#f4a430 rgba(6,16,32,.6)}'
++'.pf-l::-webkit-scrollbar{width:9px}'
++'.pf-l::-webkit-scrollbar-track{background:rgba(6,16,32,.6);border-radius:8px}'
++'.pf-l::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#ffe98a,#f4a430);border-radius:8px;border:2px solid rgba(6,16,32,.6)}'
++'.pf-r{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.08)}'
++'.pf-r span{flex:1;word-break:break-all;color:#dceaff}'
++'.pf-m{padding:5px 10px;border-radius:9px;border:2px solid #f4c430;background:linear-gradient(180deg,#ffe98a,#f4a430);color:#5a3a06;font-size:10.5px;font-weight:900;cursor:pointer;font-family:inherit;white-space:nowrap}'
++'.pf-m:active{transform:translateY(2px)}'
++'.pf-g{display:grid;grid-template-columns:1fr 1fr;gap:8px}'
++'.pf textarea{width:100%;min-height:56px;border-radius:11px;border:2px solid rgba(255,255,255,.28);background:rgba(6,16,32,.72);color:#ffe98a;'
++'font-family:Consolas,monospace;font-size:11.5px;padding:8px;resize:vertical;scrollbar-width:thin;scrollbar-color:#f4a430 rgba(6,16,32,.7)}'
++'.pf textarea::-webkit-scrollbar{width:9px}'
++'.pf textarea::-webkit-scrollbar-track{background:rgba(6,16,32,.7);border-radius:8px}'
++'.pf textarea::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#ffe98a,#f4a430);border-radius:8px;border:2px solid rgba(6,16,32,.7)}'
++'.pf small{display:block;font-size:10.5px;color:#cfe3ff;line-height:1.5;margin-top:5px}'
++'.pf-tag{display:inline-block;padding:3px 9px;border-radius:999px;font-size:10px;font-weight:900;background:rgba(6,16,32,.6);border:1px solid rgba(244,196,48,.5);color:#ffe98a}'
++'.pf-row{width:100%;display:flex;align-items:center;gap:9px;padding:9px 12px;border-radius:13px;cursor:pointer;font-family:inherit;'
++'background:rgba(10,25,48,.4);border:2px solid rgba(255,255,255,.22);color:#eaf4ff;font-size:11.5px;font-weight:800;text-align:left}'
++'.pf-row:hover{border-color:#ffe98a}'
++'.pf-adbdg{background:linear-gradient(180deg,#ffe98a,#f4a430)!important;color:#5a3a06!important;font-size:10px!important}'
++'@media(max-width:520px){.pf-g{grid-template-columns:1fr}.pf-c{padding:30px 14px 14px}}'
++'@media(prefers-reduced-motion:reduce){.pf-c{animation:none}.pf-led{animation:none}}';
+var st=D.createElement('style');st.id='pf-css';st.textContent=CSS;D.head.appendChild(st);
+
+/* ================= ВЕРДИКТ ================= */
+function verdictText(){
+ if(BIND)return{cls:'ok',t:'Реклама площадки подключена: '+BIND.name,
+  d:'Все награды идут через настоящий рекламный показ.'};
+ if(ENV.preview)return{cls:'warn',t:'Предпросмотр Пикабу — реклама не показывается',
+  d:'Адрес содержит /sandbox/ — это тестовое окно кабинета. Площадка не отдаёт рекламу в предпросмотре, поэтому награды выдаются сразу: так ты проверяешь весь цикл. Опубликуй версию и проверь там — блок сам переключится на рекламу, если площадка отдаёт SDK.'};
+ return{cls:'',t:'SDK площадки не найден',
+  d:'В опубликованной игре рекламный API не обнаружен. Награды выдаются без показа. Скопируй отчёт и отправь в поддержку Пикабу — по нему привяжем точный вызов.'};
+}
+function verdict(){
+ var v=verdictText(),l=el('pfLed'),t=el('pfT'),d=el('pfD'),r=el('pfRowTxt'),rl=el('pfRowLed');
+ if(l){l.className='pf-led '+v.cls;t.textContent=v.t;d.textContent=v.d}
+ if(r){r.textContent='Реклама: '+(BIND?BIND.name:(ENV.preview?'предпросмотр — без показа':'SDK не найден'))+' · F9';
+  rl.className='pf-led '+v.cls}
+ var b=el('btnDouble');if(b)b.style.display='';
+ var a=el('btnAdMoves');if(a)a.style.display=W._adRev?'none':'';
+ hud();
+}
+
+/* ================= ПАНЕЛЬ ================= */
+function buildPanel(){
+ if(el('pfPanel'))return;
+ var m=D.createElement('div');m.className='pf';m.id='pfPanel';
+ m.innerHTML='<div class="pf-sc" data-pf="1"></div><div class="pf-c">'
+ +'<div class="pf-lvl">РЕКЛАМА ПЛОЩАДКИ</div><button class="pf-x" data-pf="1" aria-label="Закрыть">✕</button>'
+ +'<h3>Почему нет показа</h3>'
+ +'<div class="pf-sec"><div class="pf-v"><span class="pf-led" id="pfLed"></span><span><b id="pfT"></b><small id="pfD"></small></span></div></div>'
+ +'<div class="pf-g"><button class="pf-b gold" id="pfScan">🔄 Проверить снова</button><button class="pf-b blue" id="pfTest">▶ Тест награды</button></div>'
+ +'<div class="pf-sec"><b>ОКРУЖЕНИЕ</b><div class="pf-kv" id="pfEnv"></div></div>'
+ +'<div class="pf-sec"><b>НАЙДЕННЫЕ КАНДИДАТЫ</b><div class="pf-l" id="pfCands"></div></div>'
+ +'<div class="pf-sec"><b>СКРИПТЫ</b><div class="pf-l" id="pfScr"></div></div>'
+ +'<div class="pf-sec"><b>СООБЩЕНИЯ ПЛОЩАДКИ</b><div class="pf-l" id="pfMsg"></div>'
+ +'<button class="pf-m" id="pfPing" style="margin-top:7px">Запросить мост</button></div>'
+ +'<div class="pf-sec"><b>РУЧНАЯ ПРИВЯЗКА</b>'
+ +'<small>Точный вызов из документации Пикабу. Доступны <u>onReward()</u>, <u>onFail()</u>, <u>onClose()</u>, <u>win</u>.</small>'
+ +'<textarea id="pfRew" spellcheck="false" placeholder="win.PikabuGames.showRewarded({ onReward: onReward, onClose: onClose })"></textarea>'
+ +'<small>Межстраничная (необязательно):</small>'
+ +'<textarea id="pfFull" spellcheck="false" placeholder="win.PikabuGames.showInterstitial({ onClose: onClose })"></textarea>'
+ +'<div class="pf-g" style="margin-top:8px"><button class="pf-b gold" id="pfApply">Применить</button><button class="pf-b ghost" id="pfClear">Сбросить</button></div></div>'
+ +'<button class="pf-b blue" id="pfCopy">📋 Копировать отчёт</button>'
+ +'<div class="pf-sec"><b>ЖУРНАЛ</b><div class="pf-l" id="pfLog"></div></div>'
+ +'<button class="pf-b ghost" data-pf="1">Закрыть</button></div>';
+ D.body.appendChild(m);
+ Array.prototype.forEach.call(m.querySelectorAll('[data-pf]'),function(n){n.addEventListener('click',closePanel)});
+ el('pfScan').addEventListener('click',function(){beep(720,.05,'square',.05);log('Повторная проверка…',true);rescan()});
+ el('pfTest').addEventListener('click',function(){beep(720,.05,'square',.05);
+  Ads.rewarded(function(){chime();toast('✅ Цикл награды работает');log('Тест: награда получена',true)},
+   function(){toast('Показ не удался');log('Тест: награда не получена',false)},'тест')});
+ el('pfPing').addEventListener('click',function(){ping();toast('Запрос отправлен')});
+ el('pfApply').addEventListener('click',applyManual);
+ el('pfClear').addEventListener('click',function(){try{localStorage.removeItem('pf_rew');localStorage.removeItem('pf_full')}catch(e){}
+  el('pfRew').value='';el('pfFull').value='';BIND=null;log('Привязка сброшена',true);rescan()});
+ el('pfCopy').addEventListener('click',copyReport);
+ try{el('pfRew').value=localStorage.getItem('pf_rew')||'';el('pfFull').value=localStorage.getItem('pf_full')||''}catch(e){}
+}
+function openPanel(){buildPanel();el('pfPanel').classList.add('on');paintAll();beep(620,.05,'triangle',.1)}
+function closePanel(){var m=el('pfPanel');if(m)m.classList.remove('on')}
+function paintEnv(){var e=el('pfEnv');if(!e)return;
+ e.innerHTML='<u>Адрес:</u> '+ENV.href+'<br><u>Хост:</u> '+ENV.host
+ +'<br><u>Режим:</u> '+(ENV.preview?'<span class="pf-tag">ПРЕДПРОСМОТР</span>':'опубликованная/локальная')
+ +'<br><u>В iframe:</u> '+(ENV.inFrame?'да':'нет')+' · <u>parent:</u> '+ENV.parent+(ENV.parentHost?' ('+ENV.parentHost+')':'')
+ +' · <u>top:</u> '+ENV.top
+ +'<br><u>Кандидатов:</u> '+CANDS.length+' · <u>скриптов:</u> '+SCRIPTS.length+' · <u>привязка:</u> '+(BIND?BIND.name:'нет')}
+function paintCands(){var b=el('pfCands');if(!b)return;
+ if(!CANDS.length){b.innerHTML='<div style="color:#cfe3ff">Рекламных объектов не найдено — площадка не подставляет SDK в игру.</div>';return}
+ b.innerHTML='';CANDS.slice(0,30).forEach(function(c){
+  var r=D.createElement('div');r.className='pf-r';
+  r.innerHTML='<span>'+c.where+'.'+c.name+(c.fns.length?' → '+c.fns.join(', '):'')+(c.deep.length?' → '+c.deep.join(', '):'')+'</span>';
+  var btn=D.createElement('button');btn.className='pf-m';btn.textContent='Привязать';
+  btn.addEventListener('click',function(){bindCand(c)});r.appendChild(btn);b.appendChild(r)})}
+function bindCand(c){var pick=null,i;
+ for(i=0;i<c.fns.length;i++)if(/reward/i.test(c.fns[i])){pick=c.fns[i];break}
+ if(!pick)for(i=0;i<c.fns.length;i++)if(/^show|^request/i.test(c.fns[i])){pick=c.fns[i];break}
+ if(!pick){toast('Нет рекламного метода');return}
+ adopt(/^show|^request/i.test(pick)?mkCall(c.ref,pick,c.where+'.'+c.name):mkPromise(c.ref,pick,c.where+'.'+c.name));
+ chime();paintAll();toast('Привязано: '+c.name+'.'+pick)}
+function paintScr(){var b=el('pfScr');if(!b)return;
+ b.innerHTML=SCRIPTS.length?SCRIPTS.map(function(s){return '<div style="padding:3px 0;color:#dceaff;word-break:break-all">'+s+'</div>'}).join('')
+ :'<div style="color:#cfe3ff">Внешних скриптов нет.</div>'}
+function paintMsgs(){var b=el('pfMsg');if(!b)return;
+ b.innerHTML=MSGS.length?MSGS.map(function(m){return '<div style="padding:3px 0;color:#dceaff;word-break:break-all"><span style="color:#8fb4dd">'+m.t+'</span> '+m.o+' · '+m.s.replace(/</g,'&lt;')+'</div>'}).join('')
+ :'<div style="color:#cfe3ff">Сообщений от площадки не было.</div>'}
+function paintLog(){var b=el('pfLog');if(!b)return;var h='';
+ for(var i=LOG.length-1;i>=0;i--)h+='<div style="color:'+(LOG[i].ok?'#cfe3ff':'#ffb3ab')+'"><span style="color:#8fb4dd">'+LOG[i].t+'</span> · '+LOG[i].s+'</div>';
+ b.innerHTML=h}
+function paintAll(){verdict();paintEnv();paintCands();paintScr();paintMsgs();paintLog()}
+function applyManual(){
+ var r=(el('pfRew').value||'').trim(),f=(el('pfFull').value||'').trim();
+ if(!r){toast('Вставь вызов rewarded');return}
+ var fr,ff=null;
+ try{fr=new Function('win','onReward','onFail','onClose',r)}catch(e){log('Синтаксис: '+(e.message||e),false);toast('Ошибка в коде привязки');return}
+ if(f){try{ff=new Function('win','onReward','onFail','onClose',f)}catch(e){ff=null}}
+ try{localStorage.setItem('pf_rew',r);localStorage.setItem('pf_full',f)}catch(e){}
+ BIND={name:'ручная привязка Пикабу',
+  rewarded:function(win,fail){var done=false,got=false,g=null;
+   function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;got?win():fail()}
+   adBusy=true;duck(true);g=setTimeout(function(){if(!got){log('Привязка: таймаут',false);fin()}},45000);
+   try{var p=fr(W,function(){got=true;log('onReward ✔',true)},function(){fin()},function(){fin()});
+    if(p&&p.then)p.then(function(ok){got=ok!==false;fin()}).catch(function(){fin()})}
+   catch(e){log('Привязка упала: '+(e.message||e),false);fin()}},
+  full:function(cb){if(!ff){lastFull=Date.now();cb();return}
+   var done=false,g=null;
+   function fin(){if(done)return;done=true;if(g)clearTimeout(g);duck(false);adBusy=false;lastFull=Date.now();cb()}
+   adBusy=true;duck(true);g=setTimeout(fin,25000);
+   try{var p=ff(W,function(){},function(){fin()},function(){fin()});if(p&&p.then)p.then(fin).catch(fin)}catch(e){fin()}}};
+ log('Ручная привязка применена — нажми «Тест награды»',true);chime();paintAll();toast('Привязка применена')}
+function report(){var L=['=== PIKABU ADS REPORT ===','URL: '+location.href,
+ 'Режим: '+(ENV.preview?'ПРЕДПРОСМОТР (sandbox)':'опубликованная/локальная'),
+ 'Хост: '+ENV.host+' | iframe: '+(ENV.inFrame?'да':'нет')+' | parent: '+ENV.parent+(ENV.parentHost?' ('+ENV.parentHost+')':'')+' | top: '+ENV.top,
+ 'Referrer: '+ENV.ref,'Привязка: '+(BIND?BIND.name:'НЕТ'),'--- Скрипты ('+SCRIPTS.length+') ---'];
+ SCRIPTS.forEach(function(s){L.push('  '+s)});
+ L.push('--- Кандидаты ('+CANDS.length+') ---');
+ CANDS.forEach(function(c){L.push('  '+c.where+'.'+c.name+' fns=['+c.all.join(',')+'] deep=['+c.deep.join(',')+']')});
+ L.push('--- Сообщения ('+MSGS.length+') ---');
+ MSGS.forEach(function(m){L.push('  '+m.t+' '+m.o+' '+m.s)});
+ L.push('--- Журнал ---');LOG.slice(-35).forEach(function(l){L.push('  '+l.t+' '+(l.ok?'OK':'!!')+' '+l.s)});
+ return L.join('\n')}
+function copyReport(){var t=report();
+ function ok(){chime();toast('Отчёт скопирован');log('Отчёт скопирован ✔',true)}
+ function fb(){var ta=D.createElement('textarea');ta.value=t;ta.style.position='fixed';ta.style.left='-9999px';
+  D.body.appendChild(ta);ta.select();try{D.execCommand('copy');ok()}catch(e){toast('Не удалось скопировать')}D.body.removeChild(ta)}
+ if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t).then(ok).catch(fb);else fb()}
+
+/* ================= БУСТЕРЫ ================= */
+var ICON={hammer:'🔨',bomb:'💣',shuf:'🔀'},NAME={hammer:'Молоток',bomb:'Бомба',shuf:'Перемешивание'};
+var pickKind=null;
+function buildPick(){
+ if(el('pfPick'))return;
+ var m=D.createElement('div');m.className='pf';m.id='pfPick';
+ m.innerHTML='<div class="pf-sc" data-pfp="1"></div><div class="pf-c" style="width:min(94vw,400px)">'
+ +'<div class="pf-lvl">БУСТЕР ЗАКОНЧИЛСЯ</div><button class="pf-x" data-pfp="1" aria-label="Закрыть">✕</button>'
+ +'<h3 id="pfPickT"></h3><p id="pfPickD"></p>'
+ +'<button class="pf-b gold" id="pfPickAd"></button>'
+ +'<button class="pf-b blue" id="pfPickBuy"></button>'
+ +'<button class="pf-b ghost" data-pfp="1">ОТМЕНА</button>'
+ +'<p style="font-size:12px">Монеты: <b id="pfPickC" style="color:#ffe98a">0</b></p></div>';
+ D.body.appendChild(m);
+ Array.prototype.forEach.call(m.querySelectorAll('[data-pfp]'),function(n){n.addEventListener('click',closePick)});
+ el('pfPickAd').addEventListener('click',function(){var k=pickKind;closePick();
+  Ads.rewarded(function(){grant(k,true)},function(){
+   var p=(W.PRICE&&W.PRICE[k])||40;
+   if((W.coins||0)>=p){W.coins-=p;W.bst[k]++;save();hud();toast('Куплено за '+p+' 🪙');activate(k)}
+   else{toast('Нужно '+p+' 🪙');if(W.SND&&W.SND.bad)W.SND.bad()}},'+1 '+ICON[k])});
+ el('pfPickBuy').addEventListener('click',function(){var k=pickKind,p=(W.PRICE&&W.PRICE[k])||40;
+  if((W.coins||0)<p){toast('Не хватает монет');return}
+  W.coins-=p;W.bst[k]++;save();hud();closePick();beep(1180,.07,'square',.12);toast('Куплено за '+p+' 🪙');activate(k)});
+}
+function openPick(kind){buildPick();pickKind=kind;
+ var p=(W.PRICE&&W.PRICE[kind])||40,c=W.coins||0;
+ el('pfPickT').textContent=ICON[kind]+' '+NAME[kind]+' закончился';
+ el('pfPickD').textContent=BIND?'Посмотри рекламу площадки — получи +1 бесплатно.'
+  :(ENV.preview?'Предпросмотр: реклама не показывается, награда выдастся сразу.':'SDK площадки не найден — награда выдастся без показа, либо купи за монеты.');
+ el('pfPickAd').textContent=(BIND?'📺 РЕКЛАМА':'🎁 ЗАБРАТЬ')+' · +1 '+ICON[kind];
+ el('pfPickBuy').textContent='🪙 КУПИТЬ ЗА '+p;
+ el('pfPickBuy').style.display=c>=p?'':'none';
+ el('pfPickC').textContent=c;
+ el('pfPick').classList.add('on');beep(620,.05,'triangle',.1)}
+function closePick(){var m=el('pfPick');if(m)m.classList.remove('on');pickKind=null}
+function activate(k){if(W.state==='play'&&!W.busy)gameUseBoost(k)}
+function grant(k,andUse){if(!W.bst)return;W.bst[k]=(W.bst[k]||0)+1;save();hud();chime();
+ toast('🎁 +1 '+ICON[k]+'!');if(andUse)activate(k)}
+function gameUseBoost(kind){
+ if(W.state!=='play'||W.busy)return;
+ if(W.SND&&W.SND.unlock)W.SND.unlock();
+ if(W.clearHint)W.clearHint();
+ if(W.activeBoost===kind){W.activeBoost=null;if(W.syncBoostUI)W.syncBoostUI();if(W.scheduleHint)W.scheduleHint();return}
+ if(!W.bst||W.bst[kind]<=0){openPick(kind);return}
+ if(kind==='shuf'){W.bst.shuf--;save();hud();W.busy=true;W.activeBoost=null;
+  if(W.syncBoostUI)W.syncBoostUI();if(W.shuffleBoard)W.shuffleBoard(false,W.seq);toast('🔀 Перемешано!');return}
+ W.activeBoost=kind;if(W.syncBoostUI)W.syncBoostUI();
+ toast(kind==='hammer'?'🔨 Выбери клетку: фишку, сундук, цепь или мёд':'💣 Выбери центр взрыва 3×3')}
+W.useBoost=gameUseBoost;
+
+/* ---------- кнопки победы/поражения ---------- */
+function rebind(id,h){var b=el(id);if(!b)return null;var c=b.cloneNode(true);b.parentNode.replaceChild(c,b);c.addEventListener('click',h);return c}
+function ensureWin(){
+ var card=el('mWin')&&el('mWin').querySelector('.card');if(!card)return;
+ if(!el('btnDouble')){var b=D.createElement('button');b.id='btnDouble';b.className='btn gold';
+  var nx=el('btnNext');if(nx&&nx.parentNode===card)card.insertBefore(b,nx);else card.appendChild(b)}
+ var b2=rebind('btnDouble',function(){var b=el('btnDouble');if(b.disabled)return;b.disabled=true;
+  var p=b._pr||0;if(!p){try{p=(typeof W.prize==='function')?W.prize():(parseInt((el('winPrize').textContent||'').replace(/\D/g,''),10)||25)}catch(e){p=25}}
+  Ads.rewarded(function(){W.coins=(W.coins||0)+p;save();hud();chime();b.textContent='Награда удвоена ✔';
+   if(el('winPrize'))el('winPrize').textContent='+'+(p*2)+' 🪙';toast('+'+p+' 🪙!')},
+   function(){b.disabled=false;toast('Показ не удался')},'×2 награда')});
+ if(b2){b2.disabled=false;b2.textContent=BIND?'📺 УДВОИТЬ НАГРАДУ':'🎁 УДВОИТЬ НАГРАДУ';b2.style.display=''}
+ fit()}
+function ensureLose(){
+ var card=el('mLose')&&el('mLose').querySelector('.card');if(!card)return;
+ if(!el('btnAdMoves')){var b=D.createElement('button');b.id='btnAdMoves';b.className='btn';
+  var mv=el('btnMoves');if(mv&&mv.parentNode===card)card.insertBefore(b,mv);else card.appendChild(b)}
+ var b2=rebind('btnAdMoves',function(){if(W._adRev)return;
+  Ads.rewarded(function(){W._adRev=true;W.moves=(W.moves||0)+5;hud();chime();
+   el('mLose').classList.remove('on');W.state='play';toast('＋5 ходов! 🍀');
+   var s=fn('scheduleHint');if(s)s()},function(){toast('Показ не удался — попробуй за монеты')},'+5 ходов')});
+ if(b2){b2.textContent=BIND?'📺 ＋5 ХОДОВ · РЕКЛАМА':'🎁 ＋5 ХОДОВ';b2.style.display=W._adRev?'none':''}
+ fit()}
+var _sw=W.showWin,_sl=W.showLose,_start=W.startLevel,_hud=W.updateHUD;
+W.showWin=function(){if(_sw)_sw.apply(this,arguments);try{ensureWin()}catch(e){}};
+W.showLose=function(){if(_sl)_sl.apply(this,arguments);try{ensureLose()}catch(e){}};
+W.startLevel=function(){closePick();if(_start)_start.apply(this,arguments)};
+W.updateHUD=function(){if(_hud)_hud();try{
+ var ids={hammer:'bgHammer',bomb:'bgBomb',shuf:'bgShuf'};
+ for(var k in ids){var b=el(ids[k]);if(!b||!W.bst)continue;
+  if(W.bst[k]<=0){b.textContent=BIND?'📺+1':'🎁+1';b.classList.add('pf-adbdg');b.classList.remove('price')}
+  else b.classList.remove('pf-adbdg')}
+ var c=el('pfPickC');if(c)c.textContent=W.coins||0}catch(e){}};
+
+/* ---------- старый объект ADS ---------- */
+var A=W.ADS;if(!A||typeof A!=='object'){A=W.ADS={}}
+if(!A.ysdk)A.ysdk={__pf:1};
+A.busy=false;A.init=function(){};
+A.ok=function(){return!adBusy};
+A.duck=function(on){duck(!!on)};
+A.ready=function(){try{var s=A.__real;if(s&&s.features&&s.features.LoadingAPI)s.features.LoadingAPI.ready()}catch(e){}};
+A.gameplay=function(on){try{var s=A.__real;if(s&&s.features&&s.features.GameplayAPI){on?s.features.GameplayAPI.start():s.features.GameplayAPI.stop()}}catch(e){}};
+A.interstitial=function(cb){Ads.full(cb||function(){})};
+A.rewarded=function(w,f){Ads.rewarded(w||function(){},f||function(){},'награда')};
+
+/* ---------- строка в паузе ---------- */
+function mountRow(){
+ var card=el('mPause')&&el('mPause').querySelector('.card');
+ if(!card||el('pfRow'))return;
+ var b=D.createElement('button');b.id='pfRow';b.className='pf-row';
+ b.innerHTML='<span class="pf-led" id="pfRowLed"></span><span id="pfRowTxt"></span>';
+ b.addEventListener('click',openPanel);card.appendChild(b);verdict();fit()}
+function tryMount(){mountRow();if(!el('pfRow'))setTimeout(tryMount,500)}
+
+/* ---------- клавиши ---------- */
+D.addEventListener('keydown',function(e){
+ if(e.key==='F9'){e.preventDefault();var m=el('pfPanel');if(m&&m.classList.contains('on'))closePanel();else openPanel()}
+ if(e.key==='Escape'){var p=el('pfPick');if(p&&p.classList.contains('on')){closePick();e.stopPropagation();return}
+  var q=el('pfPanel');if(q&&q.classList.contains('on')){closePanel();e.stopPropagation()}}
+},true);
+
+/* ================= СТАРТ ================= */
+probeEnv();
+log('Режим: '+(ENV.preview?'ПРЕДПРОСМОТР (sandbox)':'опубликованная/локальная')+' · '+ENV.host,true);
+try{var saved=localStorage.getItem('pf_rew');if(saved){el('pfRew');buildPanel();el('pfRew').value=saved;
+ el('pfFull').value=localStorage.getItem('pf_full')||'';applyManual();closePanel()}}catch(e){}
+if(!BIND)detect();
+verdict();paintAll();
+if(!BIND){ping();setTimeout(function(){if(!BIND){rescan()}},2600)}
+var tries=0,iv=setInterval(function(){tries++;if(BIND){clearInterval(iv);return}
+ if(detect()){paintAll();clearInterval(iv);return}if(tries>28)clearInterval(iv)},800);
+D.addEventListener('pointerdown',function(){if(!BIND)detect()},{once:true});
+tryMount();
+setTimeout(function(){hud();fit();verdict()},700);
+setTimeout(function(){toast(BIND?'📺 Реклама площадки подключена':(ENV.preview?'ℹ️ Предпросмотр: реклама не показывается, награды выдаются сразу · F9':'ℹ️ SDK не найден · F9 — отчёт'))},2400);
+})();
+</script>
 </body></html>
