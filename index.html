@@ -2246,4 +2246,122 @@ full:function(cb){try{if(W.PikabuGames.showInterstitial)W.PikabuGames.showInters
 }}catch(e){}
 })();
 </script>
+<script>
+/* ===== PIKABU ADS v6 · настоящая реклама Пикабу (PkbSDK) ===== */
+(function(){
+'use strict';
+if(window.__PKB_ADS6)return;window.__PKB_ADS6=1;
+var W=window,D=document;
+var sdk=null,inFlight=false,lastFull=0,initTried=false;
+function log(s){try{console.log('[PKB-ADS]',s)}catch(e){}}
+function toast(s){try{if(typeof W.toast==='function')W.toast(s)}catch(e){}}
+function isPkb(){
+try{
+if(/pikabu/i.test(location.hostname))return true;
+if(/pikabu/i.test(D.referrer||''))return true;
+var a=location.ancestorOrigins;
+if(a&&a.length&&/pikabu/i.test([].join.call(a,' ')))return true;
+}catch(e){}
+return !!W.PkbSDK;
+}
+function pause(){try{W.__pkbPrev=W.state;W.state='ad';if(W.ADS&&W.ADS.duck)W.ADS.duck(true)}catch(e){}}
+function resume(){try{if(typeof W.__pkbPrev==='string')W.state=W.__pkbPrev;W.__pkbPrev=null;if(W.ADS&&W.ADS.duck)W.ADS.duck(false)}catch(e){}}
+function guard(p,ms){return new Promise(function(res){
+var t=setTimeout(function(){res({rendered:false,reward:false,reason:'UNKNOWN'})},ms);
+p.then(function(r){clearTimeout(t);res(r)},function(){clearTimeout(t);res({rendered:false,reward:false,reason:'UNKNOWN'})});
+})}
+function bind(name,rew,ful){
+if(W.Ads5&&typeof W.Ads5.bind==='function'){W.Ads5.bind({rewarded:rew,full:ful})}
+else if(W.ADS){W.ADS.rewarded=function(w,f){rew(w||function(){},f||function(){})};W.ADS.interstitial=function(c){ful(c||function(){})}}
+log('привязано: '+name);
+try{var t=D.getElementById('a5BadgeTxt');if(t)t.textContent='📺 Реклама v6 · '+name;
+var l=D.getElementById('a5BadgeLed');if(l)l.className='a5-led ok'}catch(e){}
+}
+/* ---------- PkbSDK: rewarded ---------- */
+function rewPkb(win,fail){
+if(inFlight||!sdk||!sdk.ads||!sdk.ads.rewarded){fail();return}
+inFlight=true;var done=false;
+function fin(ok){if(done)return;done=true;inFlight=false;resume();ok?win():fail()}
+try{
+if(sdk.ads.rewarded.isSupported===false){fin(false);toast('Реклама недоступна на этом устройстве');return}
+sdk.ads.rewarded.canShow().then(function(can){
+if(!can){fin(false);toast('Реклама пока недоступна — попробуй позже');return}
+pause();
+guard(sdk.ads.rewarded.show(),120000).then(function(r){fin(!!(r&&r.reward===true))});
+},function(){fin(false)});
+}catch(e){fin(false)}
+}
+/* ---------- PkbSDK: fullscreen ---------- */
+function fullPkb(cb){
+cb=cb||function(){};
+if(inFlight||!sdk||!sdk.ads||!sdk.ads.fullscreen){cb();return}
+if(Date.now()-lastFull<120000){cb();return}
+if(sdk.ads.fullscreen.isSupported===false){cb();return}
+sdk.ads.fullscreen.canShow().then(function(can){
+if(!can){cb();return}
+inFlight=true;lastFull=Date.now();pause();
+guard(sdk.ads.fullscreen.show(),60000).then(function(){inFlight=false;resume();cb()});
+},function(){cb()});
+}
+function initPkb(){
+if(initTried||!W.PkbSDK)return;initTried=true;
+try{
+W.PkbSDK.init().then(function(s){
+sdk=s;
+try{if(typeof sdk.gameStarted==='function')sdk.gameStarted()}catch(e){}
+bind('Пикабу (PkbSDK)',rewPkb,fullPkb);
+toast('📺 Реклама Пикабу подключена');
+},function(e){log('init отказ: '+e);initTried=false});
+}catch(e){initTried=false}
+}
+function loadPkb(){
+if(W.PkbSDK){initPkb();return}
+var s=D.createElement('script');
+s.src='https://games.pikabu.ru/sdk/sdk.js';
+s.async=true;
+s.onload=function(){initPkb()};
+s.onerror=function(){log('sdk.js не загрузился')};
+D.body.appendChild(s);
+}
+/* ---------- запасной путь: GamePush ---------- */
+function tryGP(){
+var gp=W.gp||W.GamePush;
+if(!gp||!gp.ads||typeof gp.ads.showRewardedVideo!=='function')return false;
+bind('GamePush',function(win,fail){
+if(inFlight){fail();return}
+inFlight=true;pause();var done=false;
+function fin(ok){if(done)return;done=true;inFlight=false;resume();ok?win():fail()}
+try{
+var p=gp.ads.showRewardedVideo();
+if(p&&p.then){p.then(function(ok){fin(ok!==false)},function(){fin(false)})}
+else{
+gp.ads.on('rewarded:reward',function(){fin(true)});
+gp.ads.on('rewarded:close',function(ok){fin(ok!==false)});
+setTimeout(function(){fin(false)},90000);
+}
+}catch(e){fin(false)}
+},function(cb){
+cb=cb||function(){};
+if(inFlight||Date.now()-lastFull<120000){cb();return}
+try{
+lastFull=Date.now();inFlight=true;pause();
+var p=gp.ads.showFullscreen();
+if(p&&p.then){p.then(function(){inFlight=false;resume();cb()},function(){inFlight=false;resume();cb()})}
+else{setTimeout(function(){inFlight=false;resume();cb()},8000)}
+}catch(e){inFlight=false;resume();cb()}
+});
+return true;
+}
+/* ---------- старт ---------- */
+if(W.PkbSDK){initPkb()}
+else if(isPkb()){loadPkb()}
+else{tryGP()}
+var n=0,iv=setInterval(function(){
+n++;
+if(sdk||n>40){clearInterval(iv);return}
+if(W.PkbSDK){initPkb();clearInterval(iv);return}
+if(tryGP()){clearInterval(iv);return}
+},1000);
+})();
+</script>
 </body></html>
