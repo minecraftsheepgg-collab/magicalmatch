@@ -2189,4 +2189,61 @@ setTimeout(function(){hud();fit();paintBadge()},700);
 setTimeout(function(){toast('📺 Реклама '+BUILD+' загружена'+(ENV.sandbox?' · песочница: тестовый показ':''))},1800);
 })();
 </script>
+<script>
+/* ===== САМОЧИНИТЕЛЬ v1 · вставить перед </body> ===== */
+(function(){
+'use strict';
+if(window.__FIX9)return;window.__FIX9=1;
+var W=window,D=document;
+/* 1) убираем жёлтые предупреждения про getImageData */
+try{var og=HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext=function(t,o){
+if(t==='2d'){o=o||{};if(o.willReadFrequently===undefined)o.willReadFrequently=true;}
+return og.call(this,t,o);};}catch(e){}
+/* 2) красная плашка: если рендер падает — текст ошибки будет ВИДЕН на экране */
+function banner(msg){var b=D.getElementById('fixBanner');
+if(!b){b=D.createElement('div');b.id='fixBanner';
+b.style.cssText='position:fixed;left:8px;top:8px;z-index:2147483647;background:#c62828;color:#fff;font:12px/1.45 monospace;padding:8px 10px;border-radius:8px;max-width:92vw;white-space:pre-wrap';
+D.body.appendChild(b);}
+b.textContent=msg;}
+/* 3) оборачиваем render: считаем кадры и ловим ошибки */
+var tries=0;
+(function wrap(){var r=W.render;
+if(typeof r!=='function'){if(++tries<60)setTimeout(wrap,250);return;}
+if(r.__fixed)return;
+var f=function(t,d){W.__renderTick=performance.now();
+try{return r(t,d);}catch(e){banner('ОШИБКА РЕНДЕРА: '+(e&&e.message)+'\n'+(((e&&e.stack)||'').split('\n')[1]||''));throw e;}};
+f.__fixed=1;W.render=f;})();
+/* 4) проверка: поле пустое? */
+function blank(){try{var c=D.getElementById('cv');if(!c||!c.width)return true;
+var g=c.getContext('2d'),n=Math.min(64,c.width),m=Math.min(64,c.height);
+var d=g.getImageData(0,0,n,m).data;
+for(var i=3;i<d.length;i+=4)if(d[i]>0)return false;
+return true;}catch(e){return false;}}
+/* 5) починка: пересобрать картинки, размер, уровень и кадр */
+function repair(){try{
+if(typeof W.buildDefaultArt==='function')W.buildDefaultArt();
+if(typeof W.onResize==='function')W.onResize();
+if(typeof W.initLevel==='function'&&typeof W.level==='number')W.initLevel(W.level);
+if(typeof W.render==='function')W.render(performance.now(),0.016);
+}catch(e){banner('ПОЧИНКА: '+(e&&e.message));}}
+setTimeout(function(){if(blank()){repair();setTimeout(function(){if(blank())repair();},900);}},1500);
+/* 6) если цикл кадров умер — запускаем свой */
+var own=false;
+setInterval(function(){var t=W.__renderTick||0;
+if(performance.now()-t>700&&!own&&typeof W.render==='function'){own=true;
+(function lp(ts){var dt=Math.min(.05,(ts-(lp._l||ts))/1000);lp._l=ts;
+try{W.render(ts,dt);}catch(e){}
+requestAnimationFrame(lp);})(performance.now());}},800);
+/* 7) ручная починка: клавиша F8 */
+D.addEventListener('keydown',function(e){if(e.key==='F8'){e.preventDefault();repair();}},true);
+/* 8) бонус: реклама Пикабу (PikabuGames), если площадка её подставляет */
+try{if(W.PikabuGames&&typeof W.PikabuGames.showRewarded==='function'&&W.Ads5&&W.Ads5.bind){
+W.Ads5.bind({rewarded:function(win,fail){var done=false,got=false,g=setTimeout(function(){fin();},45000);
+function fin(){if(done)return;done=true;clearTimeout(g);got?win():fail();}
+try{W.PikabuGames.showRewarded({onReward:function(){got=true;},onClose:fin,onFail:fin});}catch(e){fin();}},
+full:function(cb){try{if(W.PikabuGames.showInterstitial)W.PikabuGames.showInterstitial({onClose:cb,onFail:cb});else cb();}catch(e){cb();}}});
+}}catch(e){}
+})();
+</script>
 </body></html>
